@@ -1,0 +1,39 @@
+# Local development dependencies. The API itself runs on the host (`npm run dev`).
+# Ports are offset from the defaults to avoid clashing with other local projects.
+name: carebeat
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-carebeat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-carebeat_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-carebeat}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5441}:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ['valkey-server', '--appendonly', 'yes']
+    ports:
+      - '127.0.0.1:${VALKEY_PORT:-6381}:6379'
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ['CMD', 'valkey-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  valkey-data:

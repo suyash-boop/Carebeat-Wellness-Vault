@@ -1,0 +1,374 @@
+// CareBeat data model.
+//
+// Conventions:
+// - UUIDv7 primary keys (time-ordered, index-friendly).
+// - snake_case tables and columns via @@map / @map.
+// - Health data is patient-entered and labelled with its source; nothing here
+//   is a diagnosis.
+// - Collect only what features need (data minimisation): an approximate birth
+//   year instead of a date of birth, no address, phone numbers encrypted.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// --- Identity -----------------------------------------------------------------
+
+/// An anonymous account, created silently the first time an app install
+/// registers. There is no email or password: the device token is the credential.
+model User {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile        PatientProfile?
+  deviceTokens   DeviceToken[]
+  pendingActions PendingAction[]
+  sosIncidents   SosIncident[]
+
+  @@map("users")
+}
+
+/// Bearer credential held by one app install. Only a SHA-256 hash is stored.
+model DeviceToken {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+// --- Patient profile ----------------------------------------------------------
+
+enum Language {
+  en
+  hi
+
+  @@map("language")
+}
+
+enum Sex {
+  female
+  male
+  other
+  prefer_not_to_say
+
+  @@map("sex")
+}
+
+enum BloodGroup {
+  A_POS
+  A_NEG
+  B_POS
+  B_NEG
+  AB_POS
+  AB_NEG
+  O_POS
+  O_NEG
+
+  @@map("blood_group")
+}
+
+enum ConditionCode {
+  heart_attack
+  angioplasty
+  stent
+  bypass
+  pacemaker_icd
+  arrhythmia
+  heart_failure
+  hypertension
+  diabetes
+  high_cholesterol
+
+  @@map("condition_code")
+}
+
+/// Where a piece of health information came from.
+enum DataSource {
+  self_reported
+  user_entered
+
+  @@map("data_source")
+}
+
+enum MedicineSlot {
+  morning
+  afternoon
+  evening
+  night
+
+  @@map("medicine_slot")
+}
+
+model PatientProfile {
+  id                    String      @id @default(uuid(7)) @db.Uuid
+  userId                String      @unique @map("user_id") @db.Uuid
+  preferredName         String      @map("preferred_name")
+  language              Language    @default(en)
+  /// Derived from the self-reported age; approximate by design.
+  birthYear             Int         @map("birth_year") @db.SmallInt
+  sex                   Sex
+  heightCm              Int         @map("height_cm") @db.SmallInt
+  weightKg              Decimal?    @map("weight_kg") @db.Decimal(5, 1)
+  bloodGroup            BloodGroup? @map("blood_group")
+  /// Free text as the patient wrote it, e.g. "March 2026".
+  heartAttackApproxDate String?     @map("heart_attack_approx_date")
+  otherConditions       String?     @map("other_conditions")
+  allergies             String?
+  /// Version of the consent text the patient accepted.
+  consentVersion        String?     @map("consent_version")
+  /// Fictional demonstration data, never a real patient.
+  isDemo                Boolean     @default(false) @map("is_demo")
+  createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conditions        Condition[]
+  careNotes         CareNote[]
+  medicines         Medicine[]
+  emergencyContacts EmergencyContact[]
+  reminders         Reminder[]
+  checkIns          DailyCheckIn[]
+
+  @@map("patient_profiles")
+}
+
+model Condition {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  profileId String        @map("profile_id") @db.Uuid
+  code      ConditionCode
+  source    DataSource    @default(self_reported)
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  profile PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, code])
+  @@map("conditions")
+}
+
+/// The patient's own record of their clinician's instructions. Never AI-generated.
+model CareNote {
+  id        String     @id @default(uuid(7)) @db.Uuid
+  profileId String     @map("profile_id") @db.Uuid
+  note      String
+  source    DataSource @default(user_entered)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("care_notes")
+}
+
+/// A medicine the patient already takes, as prescribed. CareBeat never alters these.
+model Medicine {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  profileId   String         @map("profile_id") @db.Uuid
+  /// The app's local id, so repeated syncs update rather than duplicate.
+  clientId    String         @map("client_id")
+  displayName String         @map("display_name")
+  /// As written on the prescription, e.g. "75 mg".
+  doseLabel   String?        @map("dose_label")
+  slots       MedicineSlot[]
+  active      Boolean        @default(true)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile   PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  reminders Reminder[]
+
+  @@unique([profileId, clientId])
+  @@map("medicines")
+}
+
+model EmergencyContact {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  profileId          String   @map("profile_id") @db.Uuid
+  /// The app's local id, so repeated syncs update rather than duplicate.
+  clientId           String   @map("client_id")
+  name               String
+  relationship       String
+  /// AES-256-GCM ciphertext of the E.164 number. Never logged or sent to AI.
+  phoneEncrypted     String   @map("phone_encrypted")
+  /// When the patient confirmed this person agreed to be contacted.
+  consentConfirmedAt DateTime @map("consent_confirmed_at") @db.Timestamptz(3)
+  /// Team-member numbers used only for demos and testing.
+  testOnly           Boolean  @default(false) @map("test_only")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile       PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  alertAttempts AlertAttempt[]
+
+  @@unique([profileId, clientId])
+  @@map("emergency_contacts")
+}
+
+// --- Reminders and confirmed actions ---------------------------------------------
+
+enum ReminderRepeat {
+  daily
+
+  @@map("reminder_repeat")
+}
+
+/// A daily reminder for an existing medicine. Created only through a confirmed action.
+model Reminder {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  profileId  String         @map("profile_id") @db.Uuid
+  medicineId String         @map("medicine_id") @db.Uuid
+  /// Wall-clock time "HH:mm" (24h) in `timezone`.
+  localTime  String         @map("local_time") @db.VarChar(5)
+  /// IANA time zone, e.g. "Asia/Kolkata".
+  timezone   String
+  repeat     ReminderRepeat @default(daily)
+  enabled    Boolean        @default(true)
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile  PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  medicine Medicine       @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+
+  /// One reminder per medicine per time: a repeated confirmation cannot duplicate it.
+  @@unique([medicineId, localTime])
+  @@index([profileId])
+  @@map("reminders")
+}
+
+enum ActionType {
+  medicine_reminder
+
+  @@map("action_type")
+}
+
+/// Expiry is derived from `expiresAt`, not stored as a status.
+enum ActionStatus {
+  pending
+  confirmed
+  cancelled
+
+  @@map("action_status")
+}
+
+/// A prepared action awaiting the patient's explicit confirmation
+///. Nothing happens until it is confirmed with its
+/// one-use token; only the token's hash is stored.
+model PendingAction {
+  id                    String       @id @default(uuid(7)) @db.Uuid
+  userId                String       @map("user_id") @db.Uuid
+  type                  ActionType
+  /// Validated arguments; shape depends on `type`.
+  arguments             Json
+  confirmationTokenHash String       @unique @map("confirmation_token_hash")
+  status                ActionStatus @default(pending)
+  expiresAt             DateTime     @map("expires_at") @db.Timestamptz(3)
+  confirmedAt           DateTime?    @map("confirmed_at") @db.Timestamptz(3)
+  /// Id of the record the confirmation produced (e.g. a reminder).
+  resultId              String?      @map("result_id") @db.Uuid
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("pending_actions")
+}
+
+// --- SOS ----------------------------------------------------------------------
+
+enum SosMode {
+  /// Demo profile: incidents are rehearsals, never real emergencies.
+  test
+  live
+}
+
+enum SosTrigger {
+  /// The patient pressed Get Help.
+  get_help
+  /// The emergency gate or the assistant opened Get Help from a question.
+  assistant
+}
+
+enum AlertChannel {
+  call_emergency
+  call_contact
+  /// WhatsApp opened with the SOS message typed in; the patient still presses Send.
+  whatsapp_contact
+}
+
+/// What the phone actually reported. Opening the dialer is not a completed call.
+enum AlertOutcome {
+  dialer_opened
+  handed_off
+  unavailable
+}
+
+/// One opening of the Get Help screen. Logging is best-effort and never delays
+/// the dial buttons; no location is stored.
+model SosIncident {
+  id             String     @id @default(uuid(7)) @db.Uuid
+  userId         String     @map("user_id") @db.Uuid
+  /// Generated by the app, so a retried request never creates a second incident.
+  idempotencyKey String     @map("idempotency_key")
+  mode           SosMode
+  trigger        SosTrigger
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  attempts AlertAttempt[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@map("sos_incidents")
+}
+
+model AlertAttempt {
+  id         String       @id @default(uuid(7)) @db.Uuid
+  incidentId String       @map("incident_id") @db.Uuid
+  channel    AlertChannel
+  /// Set for `call_contact` when the contact has been synced to the server.
+  contactId  String?      @map("contact_id") @db.Uuid
+  outcome    AlertOutcome
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  incident SosIncident       @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  contact  EmergencyContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([incidentId, createdAt])
+  @@map("alert_attempts")
+}
+
+// --- Daily check-in -----------------------------------------------------------
+
+/// The patient's answer to "How do you feel today?": one entry per local
+/// calendar day.
+/// Feelings are codes validated by the API (src/contracts/check-in.ts).
+model DailyCheckIn {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  profileId String   @map("profile_id") @db.Uuid
+  /// The patient's local calendar day.
+  day       DateTime @db.Date
+  feelings  String[]
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  profile PatientProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, day])
+  @@map("daily_check_ins")
+}
